@@ -1,4 +1,8 @@
 .git
 node_modules
+dist
+print
+test
+docs
 .DS_Store
 .env

@@ -1,12 +1,27 @@
 # Release validation
 
-- Node.js 24: prerender build completes all 12 public pages and the 404 page.
-- Six automated tests pass: calendar dates and Arizona timezone boundary; all three verified Guesty listing IDs; open-date browsing and fixed provider origin; rejected invalid dates, guests and units; complete 154-property/33-venue photo files; HTTP routes, health, redirects, errors, HEAD and source-file isolation.
-- All internal page and asset links in the generated HTML resolve to build output.
-- Browser: gallery opens all 46 Loft One photos, nested photo viewer advances 1/46 to 2/46, and dialogs close correctly.
-- Browser: restaurant search narrows results, a saved venue persists across page navigation, saved-list dialog shows the venue, and Markdown export downloads a readable file with venue and map links.
-- Browser: Loft Two with 10–14 February 2027 reaches its matching Guesty page; Guesty displays both dates, four nights and its own real price. No reservation or payment was submitted.
-- Responsive visual and interaction checks in real 390px and 320px iframe viewports: navigation, hero, guide cards, readable text and controls. Desktop checked at the browser's default 1280px width. Browser viewport override was unavailable, so a local-only same-origin QA proxy supplied the phone-sized frame; no QA route or proxy ships in this repository.
-- New logo and actual property photos checked visually. No generated property imagery, guest reviews or invented live availability.
+Checked for the 2.0 release (accounts, lounge, journal, concierge).
 
-The local previews and live deployment use the same prerendered HTML, CSS, JavaScript and Node server. Booking policies and live inventory remain controlled by Guesty. Canonical URLs target the intended zephyr.rentals domain; DNS connection is a separate launch step.
+## Automated (`npm test`, 32 tests)
+
+- Booking: calendar dates, the Arizona day boundary, all three Guesty listing IDs, rejected dates, guests and units.
+- Site: every page returns 200 and every local link and asset on every page resolves; legacy redirects; source files are not served; Brotli, ETag revalidation and long-lived caching of hashed assets; every icon used exists in the sprite.
+- Accounts: sign-up code required; field validation; eight one-time backup codes; passwords and codes stored only as hashes; duplicate emails; sign-in and sign-out; cross-site and non-JSON writes refused; profile, password and backup-code changes; recovery with a backup code works once and signs out other sessions; account deletion removes the guest's messages.
+- Lounge: sign-in required; message cleaning and limits; guests remove only their own messages, hosts any; live delivery over server-sent events.
+- Journal: draft cleaning (links, dates, categories); weekly, multi-day and long-running events on the right calendar days; the research and writing calls, including a paused search turn; the schedule (first edition at once, later ones after the morning hour, retry after failure with yesterday's edition kept up); pages escape model text.
+- Concierge: streamed answers; the prompt contains the site's data with the unchanging part cacheable; malformed conversations refused; daily limit; failures end politely.
+
+Claude is replaced by a stand-in in tests. Database tests run against Postgres 16.
+
+## In a browser (Chromium, 1280px and 390px)
+
+- Sign-up with a wrong code (error shown on the field) and a right one; backup codes shown with copy, download and print; "Continue" stays disabled until the guest confirms they are saved.
+- Two guests in two browsers: messages, kinds, host badge, loft badge and live presence; a host removing a guest's message disappears from the guest's screen without a reload.
+- Account page, sign-out, and password recovery with a backup code.
+- Concierge: opens, streams, renders bold, lists and links, and keeps the conversation across page changes. Full-screen on a phone.
+- Journal and calendar: month grid, day and category filters, "add to calendar" downloads a valid `.ics` file.
+- No console errors on any page.
+
+## Not possible before launch
+
+The live Claude calls (journal research with web search, journal writing, concierge) could not be exercised without the production API key. After `ANTHROPIC_API_KEY` is set on Railway, `/api/admin/status` reports the result of the first edition and any error.
