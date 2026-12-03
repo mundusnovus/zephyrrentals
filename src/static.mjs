@@ -67,7 +67,9 @@ export function createStaticFiles(root) {
   }
 
   function find(pathname) {
-    const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+    let end = pathname.length;
+    while (end > 1 && pathname[end - 1] === '/') end -= 1;
+    const trimmed = pathname.slice(0, end);
     return files.get(trimmed) || files.get((trimmed === '/' ? '' : trimmed) + '/index.html');
   }
 
@@ -111,6 +113,8 @@ export function createStaticFiles(root) {
     }
     const stream = fs.createReadStream(entry.file);
     stream.on('error', () => res.destroy());
+    // A visitor who cancels a photo mid-download must not leave the file open.
+    res.on('close', () => stream.destroy());
     stream.pipe(res);
     return true;
   }

@@ -83,7 +83,9 @@ const clean = (value, max) =>
     .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ')
     .replace(/[ \t]+/g, ' ')
     .trim()
-    .slice(0, max);
+    .slice(0, max)
+    // Cutting at a fixed length can split an emoji in two; the database rejects the stray half.
+    .toWellFormed();
 const line = (value, max) => clean(value, max).replace(/\s+/g, ' ');
 
 /** Only plain web links are kept; anything else becomes an empty string. */

@@ -73,10 +73,13 @@ export function createApp({
 }) {
   const files = createStaticFiles(distDir);
   const limiter = createRateLimiter();
-  const accounts = db ? createAccounts({ db, config, limiter }) : null;
   const lounge = db ? createLounge({ db, limiter }) : null;
+  // When a guest's sessions end, their open lounge connections end with them.
+  const accounts = db
+    ? createAccounts({ db, config, limiter, onAccessEnded: (userId) => lounge.disconnect(userId) })
+    : null;
   const journal = db ? createJournal({ db, anthropic, config, weather, now }) : null;
-  const concierge = createConcierge({ anthropic, config, limiter, weather, journal, now });
+  const concierge = createConcierge({ anthropic, config, db, limiter, weather, journal, now });
 
   const routes = [];
   /** Registers a handler. `pattern` is an exact path or a RegExp with named groups. */
@@ -99,12 +102,24 @@ export function createApp({
 
   // ---- The daily journal -------------------------------------------------
 
-  const journalView = async () => ({
-    edition: journal ? await journal.latest() : null,
-    recent: journal ? await journal.recent(8) : [],
-    weather: weather?.current() || null,
-    today: arizonaToday(now()),
-  });
+  // What the journal pages show. Held for a few seconds so a burst of visitors
+  // (or a crawler) costs one pair of database reads, not one pair each.
+  let viewCache = null;
+  function journalView() {
+    if (!viewCache || viewCache.expires < Date.now()) {
+      const view = (async () => ({
+        edition: journal ? await journal.latest() : null,
+        recent: journal ? await journal.recent(8) : [],
+        weather: weather?.current() || null,
+        today: arizonaToday(now()),
+      }))();
+      viewCache = { view, expires: Date.now() + 15_000 };
+      view.catch(() => {
+        viewCache = null;
+      });
+    }
+    return viewCache.view;
+  }
 
   route('GET', '/journal', async (ctx) =>
     sendPage(ctx.req, ctx.res, 200, journalPage(await journalView())),
@@ -181,7 +196,31 @@ export function createApp({
       loungeOnline: lounge?.presence() ?? 0,
       journal: journal ? await journal.status() : null,
       weather: weather?.current() || null,
+      // The address this request is counted under for rate limits.
+      yourAddress: ctx.ip,
     });
+  });
+
+  /** Every guest account: who has joined, and who agreed to marketing email. */
+  route('GET', '/api/admin/guests', async (ctx) => {
+    requireAdmin(ctx);
+    if (!db) throw new HttpError(503, 'Guest accounts need a database.');
+    const { rows } = await db.query(
+      `select id, name, email, unit, role, marketing_opt_in, marketing_opt_in_at, created_at, last_seen_at
+       from users order by created_at desc`,
+    );
+    sendJson(ctx.res, 200, { guests: rows });
+  });
+
+  /** Removes a guest account, their sessions and their lounge messages. */
+  route('DELETE', /^\/api\/admin\/guests\/(?<id>\d{1,15})$/, async (ctx) => {
+    requireAdmin(ctx);
+    if (!db) throw new HttpError(503, 'Guest accounts need a database.');
+    const id = Number(ctx.params.id);
+    const { rows } = await db.query('delete from users where id = $1 returning id, name', [id]);
+    if (!rows[0]) throw new HttpError(404, 'No guest has that id.');
+    lounge.disconnect(id);
+    sendJson(ctx.res, 200, { removed: rows[0] });
   });
 
   /** Rewrites today's edition on demand, for example after correcting a setting. */
@@ -189,8 +228,10 @@ export function createApp({
     requireAdmin(ctx);
     if (!journal || !anthropic)
       throw new HttpError(503, 'The journal needs a database and ANTHROPIC_API_KEY.');
+    const alreadyWriting = journal.isWriting();
     journal.generateNow({ force: true }).catch(() => {});
-    sendJson(ctx.res, 202, { started: true });
+    viewCache = null;
+    sendJson(ctx.res, 202, { started: !alreadyWriting, alreadyWriting });
   });
 
   // ---- Booking handoff -----------------------------------------------------
@@ -263,6 +304,11 @@ export function createApp({
 
     let url;
     let pathname;
+    if (req.url.length > 2048) {
+      res.writeHead(414, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Address too long');
+      return;
+    }
     try {
       url = new URL(req.url, 'http://localhost');
       pathname = decodeURIComponent(url.pathname);

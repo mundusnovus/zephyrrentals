@@ -9,8 +9,10 @@ function cleanBody(value) {
   return String(value ?? '')
     .normalize('NFC')
     .replace(/\r\n?/g, '\n')
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f​-‏‪-‮⁦-⁩]/g, '')
-    .replace(/[ \t]+\n/g, '\n')
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -35,20 +37,32 @@ const SELECT_MESSAGE = `
 export function createLounge({ db, limiter }) {
   const listeners = new Set();
 
-  function broadcast(event, data) {
-    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const listener of listeners) listener.res.write(frame);
+  /** Writes to every open lounge. A browser that has stopped reading is let go rather than buffered for. */
+  function send(frame) {
+    for (const listener of listeners) {
+      if (listener.res.writableLength > 256 * 1024) listener.res.destroy();
+      else listener.res.write(frame);
+    }
   }
+  const broadcast = (event, data) => send(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   const presence = () => new Set([...listeners].map((listener) => listener.userId)).size;
 
-  const heartbeat = setInterval(() => {
-    for (const listener of listeners) listener.res.write(': keep-alive\n\n');
-  }, 25_000);
+  const heartbeat = setInterval(() => send(': keep-alive\n\n'), 25_000);
   heartbeat.unref();
+
+  /**
+   * Closes a guest's open lounge connections, for example after they sign out
+   * or change their password. Browsers that are still signed in reconnect by
+   * themselves within a few seconds; the rest are turned away.
+   */
+  function disconnect(userId) {
+    for (const listener of listeners) if (listener.userId === userId) listener.res.end();
+  }
 
   async function list(ctx) {
     await ctx.requireUser();
-    const before = Number(ctx.url.searchParams.get('before')) || null;
+    const requested = Number(ctx.url.searchParams.get('before'));
+    const before = Number.isSafeInteger(requested) && requested > 0 ? requested : null;
     const { rows } = await db.query(
       `${SELECT_MESSAGE} where m.deleted_at is null and ($1::bigint is null or m.id < $1)
        order by m.id desc limit $2`,
@@ -77,10 +91,13 @@ export function createLounge({ db, limiter }) {
       'You have sent a lot of messages this hour. Please take a short break.',
     );
     const input = await ctx.body();
-    const body = cleanBody(input.body);
+    const tooLong = new HttpError(400, `Keep messages under ${MAX_LENGTH} characters.`);
+    // Checked before tidying, so an enormous message is never worth processing.
+    const raw = typeof input.body === 'string' ? input.body : '';
+    if (raw.length > MAX_LENGTH * 4) throw tooLong;
+    const body = cleanBody(raw);
     if (!body) throw new HttpError(400, 'Write a message first.');
-    if (body.length > MAX_LENGTH)
-      throw new HttpError(400, `Keep messages under ${MAX_LENGTH} characters.`);
+    if (body.length > MAX_LENGTH) throw tooLong;
     const kind = MESSAGE_KINDS.includes(input.kind) ? input.kind : 'chat';
     const { rows } = await db.query(
       'insert into lounge_messages (user_id, kind, body) values ($1, $2, $3) returning id, kind, body, created_at, user_id',
@@ -107,7 +124,10 @@ export function createLounge({ db, limiter }) {
   }
 
   async function stream(ctx) {
+    if (ctx.req.method !== 'GET') throw new HttpError(405, 'Open the lounge stream with GET.');
     const user = await ctx.requireUser();
+    // The browser may have gone while we were checking who it is; then there is nobody to add.
+    if (ctx.res.destroyed || ctx.req.socket.destroyed) return;
     if ([...listeners].filter((listener) => listener.userId === user.id).length >= 6) {
       throw new HttpError(429, 'The lounge is open in too many tabs.');
     }
@@ -139,5 +159,5 @@ export function createLounge({ db, limiter }) {
     listeners.clear();
   }
 
-  return { register, close, presence };
+  return { register, close, presence, disconnect };
 }

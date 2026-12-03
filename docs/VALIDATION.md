@@ -2,7 +2,7 @@
 
 Checked for the 2.0 release (accounts, lounge, journal, concierge).
 
-## Automated (`npm test`, 32 tests)
+## Automated (`npm test`, 43 tests)
 
 - Booking: calendar dates, the Arizona day boundary, all three Guesty listing IDs, rejected dates, guests and units.
 - Site: every page returns 200 and every local link and asset on every page resolves; legacy redirects; source files are not served; Brotli, ETag revalidation and long-lived caching of hashed assets; every icon used exists in the sprite.
@@ -10,6 +10,8 @@ Checked for the 2.0 release (accounts, lounge, journal, concierge).
 - Lounge: sign-in required; message cleaning and limits; guests remove only their own messages, hosts any; live delivery over server-sent events.
 - Journal: draft cleaning (links, dates, categories); weekly, multi-day and long-running events on the right calendar days; the research and writing calls, including a paused search turn; the schedule (first edition at once, later ones after the morning hour, retry after failure with yesterday's edition kept up); pages escape model text.
 - Concierge: streamed answers; the prompt contains the site's data with the unchanging part cacheable; malformed conversations refused; daily limit; failures end politely.
+
+- Hardening, from an independent review before release: visitor addresses taken only from real IPs with IPv6 grouped by network; wrong guesses from elsewhere cannot lock a guest out; open lounge connections close when a session ends; cancelled photo downloads release their files; long and slash-filled addresses answered quickly; the concierge's daily cap survives a restart; reserved host names; guest removal by the hosts.
 
 Claude is replaced by a stand-in in tests. Database tests run against Postgres 16.
 

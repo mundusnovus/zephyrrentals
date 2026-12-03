@@ -8,9 +8,14 @@ const restaurants = JSON.parse(
 );
 
 const FALLBACK = { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
-const MAX_MESSAGES = 30;
+// The browser sends the conversation so far with each question. These bounds keep any one
+// request, and so its cost, small no matter what a visitor sends.
+const MAX_MESSAGES = 24;
 const MAX_USER_CHARS = 2000;
-const MAX_TOTAL_CHARS = 40_000;
+const MAX_REPLY_CHARS = 4000;
+const MAX_TOTAL_CHARS = 24_000;
+const MAX_ANSWER_TOKENS = 3000;
+const DAILY_PER_VISITOR = 50;
 
 /**
  * Everything the concierge knows about the lofts and the neighbourhood, built
@@ -144,7 +149,7 @@ function readConversation(body) {
     total += content.length;
     const previous = messages[messages.length - 1];
     if (previous?.role === role) previous.content += '\n\n' + content;
-    else messages.push({ role, content: content.slice(0, 8000) });
+    else messages.push({ role, content: content.slice(0, MAX_REPLY_CHARS) });
   }
   while (messages.length && messages[0].role !== 'user') messages.shift();
   if (!messages.length || messages[messages.length - 1].role !== 'user') {
@@ -158,12 +163,31 @@ function readConversation(body) {
 export function createConcierge({
   anthropic,
   config,
+  db = null,
   limiter,
   weather,
   journal,
   now = () => new Date(),
 }) {
   const stable = knowledge();
+  const BUSY_TODAY = 'The concierge is very busy today. Please try again later.';
+
+  /**
+   * Counts one answer against the site's daily allowance. The count is kept in
+   * Postgres so a restart or redeploy cannot reset the day's spending cap.
+   */
+  async function countAgainstDailyLimit() {
+    if (!db)
+      return limiter.take('concierge-all', config.conciergeDailyLimit, 86_400_000, BUSY_TODAY);
+    const { rows } = await db.query(
+      `insert into daily_counters (day, name, count) values ($1, 'concierge', 1)
+       on conflict (day, name) do update set count = daily_counters.count + 1
+       returning count`,
+      [arizonaToday(now())],
+    );
+    if (rows[0].count > config.conciergeDailyLimit)
+      throw new HttpError(429, BUSY_TODAY, { retryAfter: 3600 });
+  }
 
   async function ask(ctx) {
     if (!anthropic)
@@ -176,20 +200,17 @@ export function createConcierge({
     );
     limiter.take(
       'concierge:' + ctx.ip,
-      80,
+      DAILY_PER_VISITOR,
       86_400_000,
       'You have reached today’s limit of concierge questions. Your hosts are happy to help.',
     );
-    const messages = readConversation(await ctx.body(64 * 1024));
-    limiter.take(
-      'concierge-all',
-      config.conciergeDailyLimit,
-      86_400_000,
-      'The concierge is very busy today. Please try again later.',
-    );
+    const messages = readConversation(await ctx.body(48 * 1024));
+    await countAgainstDailyLimit();
 
     const edition = journal ? await journal.latest().catch(() => null) : null;
     const { res } = ctx;
+    // The visitor may have left while we were getting ready; then there is nothing to ask Claude.
+    if (res.destroyed || ctx.req.socket.destroyed) return;
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store, no-transform',
@@ -200,7 +221,7 @@ export function createConcierge({
     const stream = anthropic.beta.messages.stream({
       ...FALLBACK,
       model: config.conciergeModel,
-      max_tokens: 4096,
+      max_tokens: MAX_ANSWER_TOKENS,
       // Quick, conversational answers; the model still thinks when a question needs it.
       output_config: { effort: 'low' },
       system: [

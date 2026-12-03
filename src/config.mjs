@@ -29,7 +29,7 @@ export function loadConfig(env = process.env) {
     conciergeModel: env.CONCIERGE_MODEL || 'claude-sonnet-5-5',
     // Hour of the day, Arizona time, after which the day's edition is written.
     journalHour: number(env.JOURNAL_HOUR, 5),
-    conciergeDailyLimit: number(env.CONCIERGE_DAILY_LIMIT, 1500),
+    conciergeDailyLimit: number(env.CONCIERGE_DAILY_LIMIT, 600),
     secureCookies: production,
     trustProxy: production,
   };

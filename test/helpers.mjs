@@ -38,7 +38,8 @@ export const testConfig = (overrides = {}) => ({
 
 /** Starts the app on a free port and returns helpers for calling it. */
 export async function startApp(options = {}) {
-  const app = createApp({ config: testConfig(options.config), ...options });
+  const { config, ...rest } = options;
+  const app = createApp({ ...rest, config: testConfig(config) });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + app.server.address().port;
   return { app, base, close: () => app.close() };

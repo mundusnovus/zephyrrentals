@@ -1,3 +1,4 @@
+import net from 'node:net';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 
@@ -96,18 +97,43 @@ export function serializeCookie(name, value, { maxAge, httpOnly = true, secure =
   return parts.join('; ');
 }
 
-/** The visitor's address. Behind Railway's edge the socket is the proxy, so use its header. */
+/**
+ * The visitor's address, used only to limit abuse. Behind Railway's edge the
+ * socket is the proxy, so the edge's header is used. Anything that is not a
+ * real IP address is ignored, and IPv6 visitors are grouped by /64 network,
+ * since one household or phone is handed a whole /64 to choose addresses from.
+ */
 export function clientIp(req, trustProxy) {
+  const candidates = [];
   if (trustProxy) {
-    const real = req.headers['x-real-ip'];
-    if (typeof real === 'string' && real) return real.trim();
-    const forwarded = String(req.headers['x-forwarded-for'] || '')
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
-    if (forwarded.length) return forwarded[forwarded.length - 1];
+    candidates.push(req.headers['x-real-ip']);
+    candidates.push(
+      String(req.headers['x-forwarded-for'] || '')
+        .split(',')
+        .pop(),
+    );
   }
-  return req.socket.remoteAddress || 'unknown';
+  candidates.push(req.socket.remoteAddress);
+  for (const candidate of candidates) {
+    const address = String(candidate || '')
+      .trim()
+      .replace(/^::ffff:/, '');
+    const version = net.isIP(address);
+    if (version === 4) return address;
+    if (version === 6) return expandIPv6(address).slice(0, 4).join(':') + '::/64';
+  }
+  return 'unknown';
+}
+
+/** The eight groups of an IPv6 address, with any "::" filled in. */
+function expandIPv6(address) {
+  const [head, tail = ''] = address.split('%')[0].split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = address.includes('::')
+    ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right]
+    : left;
+  return groups.map((group) => group.toLowerCase().replace(/^0+(?=.)/, ''));
 }
 
 /**
@@ -125,29 +151,61 @@ export function isSameOrigin(req) {
   }
 }
 
-/** Fixed-window request counter held in memory. One instance serves the whole app. */
+const MAX_COUNTERS = 50_000;
+
+/**
+ * Fixed-window counters held in memory; one instance serves the whole app.
+ *   take(key, ...)                 counts a request and throws a 429 once over the limit
+ *   check(key, ...) + fail(key, ...)  for sign-in style limits that count only failures,
+ *                                  so a guest's own correct password is never locked out
+ *                                  by someone else's wrong guesses
+ */
 export function createRateLimiter({ now = Date.now } = {}) {
   const windows = new Map();
-  const sweep = setInterval(() => {
+
+  function sweep() {
     const current = now();
     for (const [key, entry] of windows) if (entry.resetAt <= current) windows.delete(key);
-  }, 60_000);
-  sweep.unref();
+    // Under a flood of made-up keys, forget the oldest rather than grow without bound.
+    for (const key of windows.keys()) {
+      if (windows.size <= MAX_COUNTERS) break;
+      windows.delete(key);
+    }
+  }
+  const timer = setInterval(sweep, 60_000);
+  timer.unref();
+
+  function entryFor(key, windowMs) {
+    const current = now();
+    let entry = windows.get(key);
+    if (!entry || entry.resetAt <= current) {
+      if (windows.size >= MAX_COUNTERS) sweep();
+      entry = { count: 0, resetAt: current + windowMs };
+      windows.set(key, entry);
+    }
+    return entry;
+  }
+
+  function refuse(entry, message) {
+    const retryAfter = Math.max(1, Math.ceil((entry.resetAt - now()) / 1000));
+    throw new HttpError(429, message, { retryAfter });
+  }
+
+  const DEFAULT = 'Too many requests. Please wait a moment.';
   return {
-    /** Counts one request against `key`; throws a 429 once `limit` is passed. */
-    take(key, limit, windowMs, message = 'Too many requests. Please wait a moment.') {
-      const current = now();
-      let entry = windows.get(key);
-      if (!entry || entry.resetAt <= current) {
-        entry = { count: 0, resetAt: current + windowMs };
-        windows.set(key, entry);
-      }
+    take(key, limit, windowMs, message = DEFAULT) {
+      const entry = entryFor(key, windowMs);
       entry.count += 1;
-      if (entry.count > limit) {
-        const retryAfter = Math.max(1, Math.ceil((entry.resetAt - current) / 1000));
-        throw new HttpError(429, message, { retryAfter });
-      }
+      if (entry.count > limit) refuse(entry, message);
     },
-    stop: () => clearInterval(sweep),
+    check(key, limit, message = DEFAULT) {
+      const entry = windows.get(key);
+      if (entry && entry.resetAt > now() && entry.count >= limit) refuse(entry, message);
+    },
+    fail(key, windowMs) {
+      entryFor(key, windowMs).count += 1;
+    },
+    clear: (key) => windows.delete(key),
+    stop: () => clearInterval(timer),
   };
 }

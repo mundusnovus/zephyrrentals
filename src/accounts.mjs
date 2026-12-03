@@ -70,12 +70,21 @@ function matchesAny(candidate, codes) {
 const cleanText = (value) =>
   String(value ?? '')
     .normalize('NFC')
-    .replace(/[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-function readName(value) {
+// Guests cannot take a name that reads as the hosts speaking.
+const HOST_NAMES =
+  /\b(hosts?|zephyr|admin(istrator)?|staff|management|manager|owner|support|concierge)\b/i;
+
+function readName(value, { host = false } = {}) {
   const name = cleanText(value);
+  if (!host && HOST_NAMES.test(name)) {
+    throw new HttpError(400, 'That name is reserved for your hosts. Please choose another.', {
+      field: 'name',
+    });
+  }
   if (name.length < 2 || name.length > 40) {
     throw new HttpError(
       400,
@@ -120,7 +129,19 @@ const privateUser = (row) => ({
   createdAt: row.created_at,
 });
 
-export function createAccounts({ db, config, limiter }) {
+const BUSY = 'Too many attempts. Please wait a few minutes and try again.';
+const emailKey = (value) =>
+  String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 254);
+
+/**
+ * `onAccessEnded(userId)` is called whenever a guest's sessions are ended
+ * (sign-out, password change, recovery, deletion) so open lounge connections
+ * can be closed too.
+ */
+export function createAccounts({ db, config, limiter, onAccessEnded = () => {} }) {
   const cookieOptions = { secure: config.secureCookies };
 
   function sessionCookies(token) {
@@ -179,6 +200,8 @@ export function createAccounts({ db, config, limiter }) {
       3600_000,
       'Too many sign-up attempts. Please try again in an hour.',
     );
+    // A ceiling for the whole site, so guessing codes from many addresses gets nowhere.
+    limiter.take('signup-all', 300, 3600_000, BUSY);
     const body = await ctx.body();
     const isHost = matchesAny(body.signupCode, config.hostSignupCodes);
     if (!isHost && !matchesAny(body.signupCode, config.signupCodes)) {
@@ -190,7 +213,7 @@ export function createAccounts({ db, config, limiter }) {
         },
       );
     }
-    const name = readName(body.name);
+    const name = readName(body.name, { host: isHost });
     const email = readEmail(body.email);
     const password = readPassword(body.password);
     const unit = readUnit(body.unit);
@@ -232,30 +255,28 @@ export function createAccounts({ db, config, limiter }) {
   }
 
   async function login(ctx) {
-    limiter.take(
-      'login:' + ctx.ip,
-      12,
-      900_000,
-      'Too many sign-in attempts. Please wait a few minutes.',
-    );
+    limiter.take('login:' + ctx.ip, 12, 900_000, BUSY);
+    limiter.take('login-all', 600, 900_000, BUSY);
     const body = await ctx.body();
-    const email = String(body.email ?? '')
-      .trim()
-      .toLowerCase();
-    limiter.take(
-      'login-email:' + email,
-      8,
-      900_000,
-      'Too many sign-in attempts. Please wait a few minutes.',
-    );
+    const email = emailKey(body.email);
+    // Only wrong guesses count against an email, and mostly per visitor, so
+    // nobody can lock a guest out of their own account by guessing at it.
+    const here = `login-fail:${email}|${ctx.ip}`;
+    const anywhere = `login-fail:${email}`;
+    limiter.check(here, 6, BUSY);
+    limiter.check(anywhere, 60, BUSY);
     const { rows } = await db.query('select * from users where email_normalized = $1', [email]);
     const user = rows[0];
     // Hash even when the account is unknown so the response time does not reveal which emails exist.
     const valid =
       typeof body.password === 'string' &&
       (await verifyPassword(body.password, user?.password_hash || (await dummyHash)));
-    if (!user || !valid)
+    if (!user || !valid) {
+      limiter.fail(here, 900_000);
+      limiter.fail(anywhere, 900_000);
       throw new HttpError(401, 'That email and password do not match an account.');
+    }
+    limiter.clear(here);
     const token = await startSession(user.id);
     await db.query('update users set last_seen_at = now() where id = $1', [user.id]);
     sendJson(ctx.res, 200, { user: privateUser(user) }, { 'Set-Cookie': sessionCookies(token) });
@@ -264,29 +285,26 @@ export function createAccounts({ db, config, limiter }) {
 
   async function logout(ctx) {
     const token = parseCookies(ctx.req.headers.cookie)[SESSION_COOKIE];
-    if (token) await db.query('delete from sessions where token_hash = $1', [sha256(token)]);
+    if (token) {
+      const ended = await db.query('delete from sessions where token_hash = $1 returning user_id', [
+        sha256(token),
+      ]);
+      if (ended.rows[0]) onAccessEnded(ended.rows[0].user_id);
+    }
     ctx.res.writeHead(204, { 'Set-Cookie': clearedCookies(), 'Cache-Control': 'no-store' });
     ctx.res.end();
   }
 
   /** Forgotten password: a saved backup code stands in for email confirmation. */
   async function recover(ctx) {
-    limiter.take(
-      'recover:' + ctx.ip,
-      8,
-      3600_000,
-      'Too many attempts. Please try again in an hour.',
-    );
+    limiter.take('recover:' + ctx.ip, 8, 3600_000, BUSY);
+    limiter.take('recover-all', 200, 3600_000, BUSY);
     const body = await ctx.body();
-    const email = String(body.email ?? '')
-      .trim()
-      .toLowerCase();
-    limiter.take(
-      'recover-email:' + email,
-      8,
-      3600_000,
-      'Too many attempts. Please try again in an hour.',
-    );
+    const email = emailKey(body.email);
+    const here = `recover-fail:${email}|${ctx.ip}`;
+    const anywhere = `recover-fail:${email}`;
+    limiter.check(here, 6, BUSY);
+    limiter.check(anywhere, 40, BUSY);
     const password = readPassword(body.newPassword, 'newPassword');
     const passwordHash = await hashPassword(password);
     const result = await db.transaction(async (run) => {
@@ -311,11 +329,16 @@ export function createAccounts({ db, config, limiter }) {
       const token = await startSession(userId, run);
       return { user: updated.rows[0], token, remaining: remaining.rows[0].count };
     });
-    if (!result)
+    if (!result) {
+      limiter.fail(here, 3600_000);
+      limiter.fail(anywhere, 3600_000);
       throw new HttpError(
         401,
         'That email and backup code do not match. Each backup code works once.',
       );
+    }
+    limiter.clear(here);
+    onAccessEnded(result.user.id);
     sendJson(
       ctx.res,
       200,
@@ -344,7 +367,8 @@ export function createAccounts({ db, config, limiter }) {
   async function updateAccount(ctx) {
     const user = await ctx.requireUser();
     const body = await ctx.body();
-    const name = body.name === undefined ? user.name : readName(body.name);
+    const name =
+      body.name === undefined ? user.name : readName(body.name, { host: user.role === 'host' });
     const unit = body.unit === undefined ? user.unit : readUnit(body.unit);
     const marketing =
       body.marketingOptIn === undefined ? user.marketing_opt_in : body.marketingOptIn === true;
@@ -368,6 +392,7 @@ export function createAccounts({ db, config, limiter }) {
       await run('delete from sessions where user_id = $1', [user.id]);
       return startSession(user.id, run);
     });
+    onAccessEnded(user.id);
     sendJson(ctx.res, 200, { ok: true }, { 'Set-Cookie': sessionCookies(token) });
   }
 
@@ -384,6 +409,7 @@ export function createAccounts({ db, config, limiter }) {
     limiter.take('password:' + user.id, 8, 900_000);
     await confirmPassword(user, (await ctx.body()).currentPassword);
     await db.query('delete from users where id = $1', [user.id]);
+    onAccessEnded(user.id);
     ctx.res.writeHead(204, { 'Set-Cookie': clearedCookies(), 'Cache-Control': 'no-store' });
     ctx.res.end();
   }

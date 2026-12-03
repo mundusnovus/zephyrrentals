@@ -161,5 +161,15 @@ export function createJournal({
     return { enabled: Boolean(anthropic), generating: Boolean(running), lastError, editions: rows };
   }
 
-  return { latest, byDate, recent, tick, generateNow, start, stop, status };
+  return {
+    latest,
+    byDate,
+    recent,
+    tick,
+    generateNow,
+    start,
+    stop,
+    status,
+    isWriting: () => Boolean(running),
+  };
 }

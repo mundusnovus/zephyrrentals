@@ -51,9 +51,9 @@ Tests that need Postgres are skipped when `TEST_DATABASE_URL` is unset. Claude i
 | `ANTHROPIC_API_KEY` | Claude API key for the concierge and the journal. |
 | `SIGNUP_CODES` | Comma-separated sign-up codes you give to guests. They never expire; remove one from the list to retire it. Case and punctuation are ignored, so `ZR1-K7QM-X3PD` and `zr1 k7qm x3pd` are the same code. |
 | `HOST_SIGNUP_CODES` | Codes that create **host** accounts. Hosts get a badge in the lounge and can remove any message. |
-| `ADMIN_TOKEN` | Protects the two admin endpoints below. |
+| `ADMIN_TOKEN` | Protects the admin endpoints below. |
 | `JOURNAL_HOUR` | Arizona hour after which the day's edition is written. Default `5`. |
-| `CONCIERGE_DAILY_LIMIT` | Total concierge answers per day across all visitors. Default `1500`. |
+| `CONCIERGE_DAILY_LIMIT` | Total concierge answers per day across all visitors, which caps what the concierge can cost. Default `600`. Each visitor is also limited to 50 a day. |
 | `JOURNAL_MODEL`, `CONCIERGE_MODEL` | Default `claude-opus-5-5` and `claude-sonnet-5-5`. |
 
 ## How the pieces work
@@ -74,7 +74,7 @@ Tests that need Postgres are skipped when `TEST_DATABASE_URL` is unset. Claude i
 
 The `Zephyr Rentals` project has two services: this site (built from the `Dockerfile`, health check `/api/health`) and Postgres. Set the variables above on the site service, with `DATABASE_URL` as `${{Postgres.DATABASE_URL}}`. Changing a variable redeploys the site, which is how sign-up codes are rotated.
 
-Two endpoints help with operations. Both need `Authorization: Bearer $ADMIN_TOKEN`:
+A few endpoints help with operations. All need `Authorization: Bearer $ADMIN_TOKEN`:
 
 ```sh
 # What is configured, guest and message counts, the last few editions and any error
@@ -83,7 +83,15 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" https://zephyr.rentals/api/admin/st
 # Rewrite today's edition now
 curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" -d '{}' \
   https://zephyr.rentals/api/admin/journal
+
+# Every guest account, with email and marketing choice
+curl -H "Authorization: Bearer $ADMIN_TOKEN" https://zephyr.rentals/api/admin/guests
+
+# Remove a guest (their account, sessions and lounge messages) by the id from the list
+curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" https://zephyr.rentals/api/admin/guests/12
 ```
+
+Sign-up codes do not expire and neither do accounts, so a past guest keeps lounge access until you remove them. Use long random codes: they are the only thing between the public and a lounge account.
 
 Guest emails and marketing choices are in the `users` table, which you can browse or export from the Postgres service's Data tab in Railway.
 

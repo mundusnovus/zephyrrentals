@@ -162,7 +162,7 @@ test('guest accounts and the lounge', { skip: skipWithoutDatabase }, async (t) =
     const first = await maya('/api/lounge/messages', {
       method: 'POST',
       body: {
-        body: '  Parking gate is sticking ‮ today\r\n\r\n\r\n\r\nUse the side entrance.  ',
+        body: '  Parking gate is sticking \u202e today\r\n\r\n\r\n\r\nUse the side entrance.  ',
         kind: 'heads-up',
       },
     });

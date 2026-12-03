@@ -57,6 +57,13 @@ const migrations = [
         started_at timestamptz not null default now(),
         published_at timestamptz
       );
+
+      create table daily_counters (
+        day date not null,
+        name text not null,
+        count integer not null default 0,
+        primary key (day, name)
+      );
     `,
   },
 ];
