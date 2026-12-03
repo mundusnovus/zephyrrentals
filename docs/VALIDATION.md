@@ -24,6 +24,9 @@ Claude is replaced by a stand-in in tests. Database tests run against Postgres 1
 - Journal and calendar: month grid, day and category filters, "add to calendar" downloads a valid `.ics` file.
 - No console errors on any page.
 
-## Not possible before launch
+## On the live site, after deploy
 
-The live Claude calls (journal research with web search, journal writing, concierge) could not be exercised without the production API key. After `ANTHROPIC_API_KEY` is set on Railway, `/api/admin/status` reports the result of the first edition and any error.
+- Every page returns 200 on zephyr.rentals. Railway's edge overwrites `X-Real-IP`, so per-visitor limits cannot be dodged by sending that header.
+- The first edition of the journal was researched and written by Claude Opus on the first attempt (7 news items, 31 dated events, 9 long-running ones).
+- The concierge answered a real question through Claude Sonnet, using the guide and the forecast.
+- All three in-loft sign-up codes created accounts; a wrong code was refused; lounge posting and backup-code recovery worked. The throwaway accounts were removed afterwards.
