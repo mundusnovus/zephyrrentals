@@ -27,19 +27,29 @@ const codes = new Map(
 );
 for (const unit of units) {
   if (!codes.has(String(unit.id))) {
-    console.error(`CARD_CODES has no sign-up code for loft ${unit.id}. See the top of this script.`);
+    console.error(
+      `CARD_CODES has no sign-up code for loft ${unit.id}. See the top of this script.`,
+    );
     process.exit(1);
   }
 }
 
 const root = new URL('../', import.meta.url);
-const logo = (await fs.readFile(new URL('public/assets/brand/zephyr-512.png', root))).toString('base64');
+const logo = (await fs.readFile(new URL('public/assets/brand/zephyr-512.png', root))).toString(
+  'base64',
+);
 const icons = await fs.readFile(new URL('public/icons.svg', root), 'utf8');
-const escape = (value) => String(value).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const escape = (value) =>
+  String(value).replace(
+    /[&<>"]/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c],
+  );
 
 /** Inlines one icon from the site's sprite so the card needs no other files. */
 function icon(name) {
-  const symbol = new RegExp(`<symbol id="${name}" viewBox="([^"]+)">(.*?)</symbol>`, 's').exec(icons);
+  const symbol = new RegExp(`<symbol id="${name}" viewBox="([^"]+)">(.*?)</symbol>`, 's').exec(
+    icons,
+  );
   return `<svg viewBox="${symbol[1]}" class="icon">${symbol[2]}</svg>`;
 }
 
@@ -129,7 +139,8 @@ for (const unit of units) {
       const element = document.querySelector('.card');
       return element.scrollHeight - element.clientHeight;
     });
-    if (overflow > 0) throw new Error(`${name}: the content is ${overflow}px too tall for the card.`);
+    if (overflow > 0)
+      throw new Error(`${name}: the content is ${overflow}px too tall for the card.`);
     await page.pdf({
       path: new URL(name + '.pdf', out).pathname,
       width: size.width + 'in',
